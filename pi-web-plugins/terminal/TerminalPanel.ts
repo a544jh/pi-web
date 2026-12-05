@@ -646,7 +646,7 @@ export class TerminalPanel extends LitElement {
     const suppression = this.replayInputSuppression;
     if (terminal !== this.terminal
       || this.copySnapshot !== undefined
-      || suppression?.terminal === terminal) return;
+      || (suppression?.terminal === terminal && !isTerminalQueryResponse(data))) return;
     this.sendTerminalInput(data);
   }
 
@@ -1121,6 +1121,29 @@ function terminalCopyRunStyle(style: TerminalCopyRunStyle): StyleInfo {
 
 function isCommandRunPending(run: AnyTerminalCommandRun): boolean {
   return run.status === "queued" || run.status === "running";
+}
+
+const TERMINAL_QUERY_RESPONSE_PATTERNS: RegExp[] = [
+  // oxlint-disable-next-line no-control-regex -- DA1 replies embed the ESC byte.
+  /^\x1b\[\?\d+(;\d+)*c$/u, // DA1: ESC[?1;2c / ESC[?6c
+  // oxlint-disable-next-line no-control-regex -- DA2 replies embed the ESC byte.
+  /^\x1b\[>\d+(;\d+)*c$/u, // DA2: ESC[>0;276;0c
+  // oxlint-disable-next-line no-control-regex -- DSR replies embed the ESC byte.
+  /^\x1b\[0n$/u, // DSR status report
+  // oxlint-disable-next-line no-control-regex -- CPR replies embed the ESC byte.
+  /^\x1b\[\d+;\d+R$/u, // CPR: ESC[row;colR
+  // oxlint-disable-next-line no-control-regex -- private CPR replies embed the ESC byte.
+  /^\x1b\[\?\d+;\d+R$/u, // private CPR: ESC[?row;colR
+  // oxlint-disable-next-line no-control-regex -- mode reports embed the ESC byte.
+  /^\x1b\[\??\d+;\d+\$y$/u, // mode report: ESC[?param;value$y / ESC[param;value$y
+  // oxlint-disable-next-line no-control-regex -- window-size reports embed the ESC byte.
+  /^\x1b\[8;\d+;\d+t$/u, // window-size report: ESC[8;rows;cols t
+  // oxlint-disable-next-line no-control-regex -- OSC replies embed the ESC byte.
+  /^\x1b\](4|10|11|12);/u, // OSC 4/10/11/12 color-query replies
+];
+
+function isTerminalQueryResponse(data: string): boolean {
+  return TERMINAL_QUERY_RESPONSE_PATTERNS.some((pattern) => pattern.test(data));
 }
 
 export function filterTerminalInput(data: string): string {

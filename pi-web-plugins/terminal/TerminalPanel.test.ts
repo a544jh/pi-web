@@ -1032,7 +1032,7 @@ describe("Terminal panel lifecycle", () => {
     panel.disconnectedCallback();
   });
 
-  it("suppresses a complete multi-frame replay while allowing following live Xterm responses and input", async () => {
+  it("suppresses ordinary input during a multi-frame replay while forwarding query responses", async () => {
     const panel = createTerminalPanel();
     const terminal = new Terminal({ cols: 80, rows: 24 });
     const send = vi.fn();
@@ -1049,6 +1049,10 @@ describe("Terminal panel lifecycle", () => {
         replay: true,
         replayComplete: false,
       }, "terminal-1", terminal);
+      // Ordinary user input typed while the replay is in flight is still suppressed.
+      callPanelMethod(panel, "handleTerminalData", terminal, "ordinary input");
+      expect(send).not.toHaveBeenCalled();
+
       callPanelMethod(panel, "handleChannelFrame", 7, {
         type: "output",
         data: "\x1b[6n",
@@ -1067,14 +1071,61 @@ describe("Terminal panel lifecycle", () => {
         const frame: unknown = call[0];
         if (isInputFrame(frame)) responseFrames.push(frame);
       }
-      expect(responseFrames).toHaveLength(1);
-      const response = responseFrames[0]?.data ?? "";
-      expect(response.startsWith("\x1b[")).toBe(true);
-      expect(response.endsWith("R")).toBe(true);
-      expect(response.slice(2, -1)).toMatch(/^\d+;\d+$/u);
+      expect(responseFrames).toHaveLength(2);
+      const [replayResponse, liveResponse] = responseFrames;
+      for (const response of [replayResponse, liveResponse]) {
+        expect(response?.data.startsWith("\x1b[")).toBe(true);
+        expect(response?.data.endsWith("R")).toBe(true);
+        expect(response?.data.slice(2, -1)).toMatch(/^\d+;\d+$/u);
+      }
 
       terminal.input("ordinary input", true);
-      expect(send).toHaveBeenNthCalledWith(2, { type: "input", data: "ordinary input" });
+      expect(send).toHaveBeenNthCalledWith(3, { type: "input", data: "ordinary input" });
+    } finally {
+      terminal.dispose();
+    }
+  });
+
+  it("forwards DA and color-query replay responses while suppressing ordinary input", async () => {
+    const panel = createTerminalPanel();
+    const terminal = new Terminal({ cols: 80, rows: 24 });
+    const send = vi.fn();
+    Reflect.set(panel, "terminal", terminal);
+    Reflect.set(panel, "selectedId", "terminal-1");
+    Reflect.set(panel, "channelGeneration", 7);
+    Reflect.set(panel, "channel", { closed: new Promise<never>(() => undefined), send, close: vi.fn() });
+    terminal.onData((data) => { callPanelMethod(panel, "handleTerminalData", terminal, data); });
+
+    try {
+      callPanelMethod(panel, "handleChannelFrame", 7, {
+        type: "output",
+        data: "\x1b[c",
+        replay: true,
+        replayComplete: false,
+      }, "terminal-1", terminal);
+      callPanelMethod(panel, "handleChannelFrame", 7, {
+        type: "output",
+        data: "\x1b[>c",
+        replay: true,
+        replayComplete: true,
+      }, "terminal-1", terminal);
+      // Ordinary user input typed while the replay is in flight is still suppressed.
+      callPanelMethod(panel, "handleTerminalData", terminal, "ordinary input");
+      // Color-query replies shaped like OSC 10/11/12 replies are forwarded even while suppression is active.
+      callPanelMethod(panel, "handleTerminalData", terminal, "\x1b]11;rgb:0000/0000/0000\x07");
+
+      await new Promise<void>((resolve) => { terminal.write("", resolve); });
+
+      const responseFrames: { type: "input"; data: string }[] = [];
+      for (const call of send.mock.calls) {
+        const frame: unknown = call[0];
+        if (isInputFrame(frame)) responseFrames.push(frame);
+      }
+      expect(responseFrames.map((frame) => frame.data)).toEqual([
+        "\x1b]11;rgb:0000/0000/0000\x07",
+        "\x1b[?1;2c",
+        "\x1b[>0;276;0c",
+      ]);
     } finally {
       terminal.dispose();
     }
